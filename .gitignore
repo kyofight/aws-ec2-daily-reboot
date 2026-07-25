@@ -1,0 +1,6 @@
+# Local configuration containing secrets / instance details — never commit
+config.env
+
+# Runtime logs
+restart-ec2.log
+*.log
