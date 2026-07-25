@@ -150,19 +150,59 @@ send_via_ses() {
 }
 
 send_via_smtp() {
-    # Uses the local `mail` command (bsd-mailx / mailutils) which should be
-    # configured with an MTA or msmtp. See README for setup.
-    command -v mail >/dev/null 2>&1 || die 1 "'mail' command not found. Install mailutils or set EMAIL_METHOD=ses."
-    log "Sending email via local mail command to $EMAIL_TO ..."
-    printf '%s\n' "$EMAIL_BODY" | mail -s "$EMAIL_SUBJECT" "$EMAIL_TO" || return 1
+    # Sends directly via msmtp. We build a complete RFC 5322 message (headers,
+    # a blank line, then the body) and pipe it to msmtp. This avoids the
+    # mailutils `mail` layer and guarantees a proper text body, which strict
+    # providers such as Resend require (otherwise: "Missing html or text field").
+    #
+    # Config (config.env):
+    #   EMAIL_FROM     verified sender address (required for providers like Resend)
+    #   MSMTP_ACCOUNT  msmtp account name to use (optional; msmtp default if unset)
+    command -v msmtp >/dev/null 2>&1 \
+        || die 1 "'msmtp' not found. Install it (e.g. 'sudo apt-get install -y msmtp') or set EMAIL_METHOD=ses."
+    : "${EMAIL_FROM:?EMAIL_FROM must be set in config.env when EMAIL_METHOD=smtp (must be a sender your provider allows, e.g. a Resend-verified domain address)}"
+
+    log "Sending email via msmtp to $EMAIL_TO ..."
+
+    # Select a specific msmtp account only if configured; otherwise let msmtp
+    # use its default account.
+    local -a msmtp_args=()
+    if [[ -n "${MSMTP_ACCOUNT:-}" ]]; then
+        msmtp_args+=(-a "$MSMTP_ACCOUNT")
+    fi
+
+    # Recipients: allow a comma-separated EMAIL_TO list (msmtp takes them as
+    # positional args). Trim whitespace around each address.
+    local -a recipients=()
+    local addr
+    IFS=',' read -ra _rcpts <<< "$EMAIL_TO"
+    for addr in "${_rcpts[@]}"; do
+        addr="${addr#"${addr%%[![:space:]]*}"}"   # ltrim
+        addr="${addr%"${addr##*[![:space:]]}"}"   # rtrim
+        [[ -n "$addr" ]] && recipients+=("$addr")
+    done
+    [[ ${#recipients[@]} -gt 0 ]] || die 1 "No valid recipient found in EMAIL_TO"
+
+    # Build the message and pipe to msmtp. --read-recipients is NOT used; we
+    # pass recipients explicitly so the envelope matches what we intend.
+    {
+        printf 'From: %s\n' "$EMAIL_FROM"
+        printf 'To: %s\n' "$EMAIL_TO"
+        printf 'Subject: %s\n' "$EMAIL_SUBJECT"
+        printf 'MIME-Version: 1.0\n'
+        printf 'Content-Type: text/plain; charset=utf-8\n'
+        printf 'Date: %s\n' "$(date -R 2>/dev/null || date)"
+        printf '\n'
+        printf '%s\n' "$EMAIL_BODY"
+    } | msmtp "${msmtp_args[@]}" --from="$EMAIL_FROM" -- "${recipients[@]}" || return 1
 }
 
 case "$EMAIL_METHOD" in
     ses)
         send_via_ses  || die 3 "Failed to send email via SES"
         ;;
-    smtp)
-        send_via_smtp || die 3 "Failed to send email via SMTP/mail"
+    smtp|msmtp)
+        send_via_smtp || die 3 "Failed to send email via msmtp"
         ;;
     *)
         die 1 "Unknown EMAIL_METHOD '$EMAIL_METHOD' (expected 'ses' or 'smtp')"
