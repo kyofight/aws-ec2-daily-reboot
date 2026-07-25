@@ -97,15 +97,24 @@ Edit `config.env` and set at least:
   aws ses verify-email-identity --email-address sender@example.com --region us-east-1
   ```
 
-**Option B — Local mail / SMTP (`EMAIL_METHOD=smtp`)** — uses the `mail` command.
+**Option B — SMTP via msmtp (`EMAIL_METHOD=smtp`)** — sends directly with `msmtp`.
 
-Quick setup with `msmtp` relaying through an external SMTP provider (e.g. Gmail app password):
+The script builds a complete message (headers + text body) and pipes it to
+`msmtp`. It does **not** use mailutils/`mail`, which avoids body-parsing and
+envelope-from issues with strict providers.
 
 ```bash
-sudo apt-get install -y msmtp msmtp-mta mailutils
+sudo apt-get install -y msmtp
 ```
 
-Create `~/.msmtprc` (chmod 600):
+Set `EMAIL_METHOD="smtp"` and `EMAIL_FROM` in `config.env`. Optionally set
+`MSMTP_ACCOUNT` if your `~/.msmtprc` account isn't the default one.
+
+Create `~/.msmtprc` (must be `chmod 600` and owned by the user running cron —
+if you created it with `sudo` it will be owned by root and msmtp will report
+"Permission denied"; fix with `sudo chown $USER:$USER ~/.msmtprc`).
+
+**Gmail** (`from`/`user` = your Gmail, `password` = a Google App Password):
 
 ```
 defaults
@@ -113,16 +122,46 @@ auth           on
 tls            on
 tls_trust_file /etc/ssl/certs/ca-certificates.crt
 logfile        ~/.msmtp.log
+auto_from      off
 
 account        default
 host           smtp.gmail.com
 port           587
 from           you@gmail.com
 user           you@gmail.com
-password       your-app-password
+password       your-16-char-app-password
 ```
 
-Test it: `echo "test body" | mail -s "test subject" you@example.com`
+**Resend** — `user` is literally `resend`, `password` is your Resend API key
+(`re_...`), and `from` **must** be an address on a domain you verified in
+Resend (or `onboarding@resend.dev` for testing, which can only send to your
+own Resend account email):
+
+```
+defaults
+auth           on
+tls            on
+tls_starttls   on
+tls_trust_file /etc/ssl/certs/ca-certificates.crt
+logfile        ~/.msmtp.log
+auto_from      off
+
+account        resend
+host           smtp.resend.com
+port           587
+user           resend
+password       re_xxxxxxxxxxxxxxxxxxxxxxxx
+from           alerts@your-verified-domain.com
+
+account default : resend
+```
+
+Test msmtp directly (mask the API key/password in any output you share):
+
+```bash
+printf 'From: alerts@your-verified-domain.com\nTo: you@example.com\nSubject: test\nContent-Type: text/plain; charset=utf-8\n\ntest body\n' \
+  | msmtp --debug -a default you@example.com
+```
 
 ---
 
